@@ -78,7 +78,7 @@ Deno.serve(async (req) => {
   const { data: booking, error } = await db.from("bookings").insert({
     user_id: user?.id ?? null, ...(guestEmail ? { contact_email: guestEmail } : {}), room_id: room.id, starts_at: b.starts_at, ends_at: b.ends_at,
     band_name: b.band_name?.slice(0, 80) || null, notes: b.notes?.slice(0, 400) || null,
-    contact_name: (user.user_metadata?.full_name as string | undefined)?.slice(0, 80) ?? null,
+    contact_name: (user?.user_metadata?.full_name as string | undefined)?.slice(0, 80) ?? null,
     status, amount_cents: amount, discount_cents: discount, gift_applied_cents: giftApplied, due_cents: due,
     charge_now_cents: chargeNow, pay_mode: due === 0 ? "free" : mode, coupon_code: coupon, gift_code: giftApplied ? gift : null,
     hold_expires_at: status === "pending" ? new Date(Date.now() + (s.hold_minutes + 10) * 60e3).toISOString() : null,
