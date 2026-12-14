@@ -1,35 +1,24 @@
 // Creates a booking with server-side pricing (rate × hours − coupon − gift card), then either
 // confirms it straight away (nothing to pay now) or holds the slot and returns a Stripe Checkout URL.
-// Signed-in bands book on their account; anyone else books as a guest with an email address, and a guest
-// always pays online (no unpaid holds from unverified emails). The private manage link in the confirmation
-// email is how a guest changes or cancels. Deploy with JWT verification ON (the site's anon key passes it).
+// Deploy with JWT verification ON: only signed-in clients can book.
 import { admin, caller, cors, dollars, fail, fShort, fTime, hoursBetween, json, SITE_URL, settings, stripe, stripeEnabled, toE164 } from "../_shared/util.ts";
 import { BOOKING_SELECT, notify } from "../_shared/email.ts";
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 type Body = {
-  guest_email?: string;
   room_id: string; starts_at: string; ends_at: string; band_name?: string; notes?: string;
   coupon?: string; gift_code?: string; pay_choice?: "full" | "deposit"; sms_opt_in?: boolean; phone?: string;
 };
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const user = await caller(req);
+  if (!user) return fail("Sign in to book.", 401);
+
   let b: Body;
   try { b = await req.json(); } catch { return fail("Bad request."); }
-  if (!b.room_id || !b.starts_at || !b.ends_at) return fail("Pick a day and a start time.");
-
-  const user = await caller(req);
-  const guestEmail = user ? null : String(b.guest_email ?? "").trim().toLowerCase().slice(0, 120);
-  if (!user && !EMAIL.test(guestEmail ?? "")) return fail("Enter your email so we can send your confirmation and door code.", 400, "email");
+  if (!b.room_id || !b.starts_at || !b.ends_at) return fail("Pick a day, a start time and a length.");
 
   const db = admin();
-  if (guestEmail) {
-    const { count } = await db.from("bookings").select("id", { count: "exact", head: true })
-      .eq("contact_email", guestEmail).eq("status", "pending").gt("hold_expires_at", new Date().toISOString());
-    if ((count ?? 0) >= 2) return fail("You already have sessions waiting for payment. Finish or cancel those first.", 429, "holds");
-  }
   const s = await settings(db);
   const { data: room } = await db.from("rooms").select("id, name, rate_cents").eq("id", b.room_id).single();
   if (!room) return fail("That room isn't available.");
@@ -70,15 +59,11 @@ Deno.serve(async (req) => {
   const due = afterCoupon - giftApplied;
   const chargeNow = due === 0 ? 0 : mode === "full" ? due : mode === "deposit" ? Math.max(100, Math.ceil((due * s.deposit_pct) / 100)) : 0;
   const status = chargeNow > 0 ? "pending" : "confirmed";
-  if (guestEmail && due > 0 && chargeNow === 0) {          // pay-at-the-studio needs an account
-    await release();
-    return fail("Sign in to book a session you pay for at the studio.", 401, "signin");
-  }
 
   const { data: booking, error } = await db.from("bookings").insert({
-    user_id: user?.id ?? null, ...(guestEmail ? { contact_email: guestEmail } : {}), room_id: room.id, starts_at: b.starts_at, ends_at: b.ends_at,
+    user_id: user.id, room_id: room.id, starts_at: b.starts_at, ends_at: b.ends_at,
     band_name: b.band_name?.slice(0, 80) || null, notes: b.notes?.slice(0, 400) || null,
-    contact_name: (user?.user_metadata?.full_name as string | undefined)?.slice(0, 80) ?? null,
+    contact_name: (user.user_metadata?.full_name as string | undefined)?.slice(0, 80) ?? null,
     status, amount_cents: amount, discount_cents: discount, gift_applied_cents: giftApplied, due_cents: due,
     charge_now_cents: chargeNow, pay_mode: due === 0 ? "free" : mode, coupon_code: coupon, gift_code: giftApplied ? gift : null,
     hold_expires_at: status === "pending" ? new Date(Date.now() + (s.hold_minutes + 10) * 60e3).toISOString() : null,
@@ -101,7 +86,7 @@ Deno.serve(async (req) => {
     const start = new Date(b.starts_at), end = new Date(b.ends_at);
     const session = await stripe("checkout/sessions", {
       mode: "payment",
-      customer_email: user?.email ?? guestEmail,
+      customer_email: user.email,
       client_reference_id: booking.id,
       expires_at: Math.floor(Date.now() / 1000) + Math.max(30, s.hold_minutes) * 60,
       line_items: [{
