@@ -414,6 +414,7 @@ section.band:last-of-type{padding-bottom:clamp(2.5rem,2rem + 2vw,4rem)}
 .mine ul{margin:0;padding:0}
 .mine li .sub{display:block;font-size:.75rem;color:var(--ink-2)}
 .confirm-row{display:flex;gap:1rem;align-items:center}
+.guest-alt{display:flex;flex-wrap:wrap;align-items:center;gap:0 .4em;margin-top:-.6rem}
 
 /* mobile booking bar */
 .mbar{position:fixed;left:0;right:0;bottom:0;z-index:55;background:color-mix(in srgb,var(--ground) 94%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-top:1px solid var(--line);
@@ -739,7 +740,7 @@ footer{margin-top:var(--space);border-top:1px solid var(--line);overflow:hidden}
       </div>
       <ol class="flow">
         <li class="rise"><span class="n num">01</span><h3>Pick a slot</h3><p class="muted">Choose a day and a start time below. Free hours show live.</p></li>
-        <li class="rise"><span class="n num">02</span><h3>Confirm</h3><p class="muted">Sign in once. Your confirmation email arrives with a calendar file and the door code.</p></li>
+        <li class="rise"><span class="n num">02</span><h3>Pay</h3><p class="muted">Add your email and pay online. No account needed. Your confirmation arrives with a calendar file and the door code.</p></li>
         <li class="rise"><span class="n num">03</span><h3>Get reminded</h3><p class="muted">We email you 24 hours out. Cancel from your account up to then at no charge.</p></li>
         <li class="rise"><span class="n num">04</span><h3>Play</h3><p class="muted">Arrive ten minutes early to load in. The room is yours from the hour.</p></li>
       </ol>
@@ -1010,6 +1011,7 @@ const ROOMS = [
 let OPEN = 10, CLOSE = 23, MAX_HOURS = 4, DAYS_AHEAD = 60;
 /* every booking is one fixed-length session, starting on any hour where it fits. Keep in sync with validate_booking() and create-checkout */
 const SESSION_HOURS = 3;
+const GUEST_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SET = { cutoff: 24, payMode: 'choice', depositPct: 50, sms: true };
 const TZ = 'Australia/Brisbane';
 
@@ -1396,7 +1398,7 @@ function renderTicket(){
       <h3>You're booked.</h3>
       <p class="muted msg">${roomById(b.room_id).name}, ${fLong.format(new Date(b.starts_at))}, ${hh(sh)} – ${hh(eh)}.</p>
       ${b.due_cents != null ? `<p class="msg">${paid ? `Paid ${cash(paid)} online.` : ''} ${rest ? `${cash(rest)} to pay at the studio.` : paid ? 'Nothing more to pay.' : b.due_cents === 0 ? 'Nothing to pay.' : ''}</p>` : ''}
-      <p class="muted msg">${live ? `Confirmation sent to ${escapeHtml(user?.email || 'your email')}, with a link to change or cancel. We'll remind you 24 hours before.` : 'Preview mode: no email was sent. On the live site you get a confirmation with a change/cancel link, then a reminder 24 hours before.'}</p>
+      <p class="muted msg">${live ? `Confirmation sent to ${escapeHtml(user?.email || state.email || 'your email')}, with a link to change or cancel. We'll remind you 24 hours before.` : 'Preview mode: no email was sent. On the live site you get a confirmation with a change/cancel link, then a reminder 24 hours before.'}</p>
       <button type="button" class="btn ghost" id="again">Book another <span class="arrow" aria-hidden="true"></span></button>
     </div>`;
     return;
@@ -1412,7 +1414,7 @@ function renderTicket(){
     : q.mode === 'on_arrival' ? `Pay at the studio on arrival. ${policy}`
     : q.mode === 'deposit' ? `${cash(q.now)} deposit now, ${cash(q.later)} at the studio. Full refund if you cancel ${SET.cutoff}+ hours before.`
     : `Paid in full now. Full refund if you cancel ${SET.cutoff}+ hours before.`;
-  const btnLabel = state.busy ? 'One moment…' : !user ? 'Sign in & continue' : q.now > 0 ? `Pay ${cash(q.now)} & book` : 'Confirm booking';
+  const btnLabel = state.busy ? 'One moment…' : q.now > 0 ? `Pay ${cash(q.now)} & book` : 'Confirm booking';
   el.innerHTML = `
     <span class="label">Your session</span>
     <dl class="rows">
@@ -1424,6 +1426,7 @@ function renderTicket(){
       ${ready && q.gift ? `<div class="neg"><dt>Gift card</dt><dd class="num">−${cash(q.gift)}</dd></div>` : ''}
       ${ready && q.now && q.later ? `<div><dt>At the studio</dt><dd class="num">${cash(q.later)}</dd></div>` : ''}
     </dl>
+    ${!user ? `<div class="field"><label for="bEmail">Email for your confirmation and door code</label><input id="bEmail" type="email" inputmode="email" autocomplete="email" value="${escapeHtml(state.email || '')}" maxlength="120"></div>` : ''}
     <div class="field"><label for="bBand">Band or project name (optional)</label><input id="bBand" value="${escapeHtml(state.band ?? user?.band ?? '')}" maxlength="80"></div>
     ${state.notesOpen || state.notes ? `<div class="field"><label for="bNotes">Note for the studio</label><textarea id="bNotes" rows="2" maxlength="400">${escapeHtml(state.notes || '')}</textarea></div>` : ''}
     ${state.codesOpen || state.coupon || state.gift ? `<div class="codes">${codeField('coupon')}${codeField('gift')}</div>` : ''}
@@ -1439,7 +1442,8 @@ function renderTicket(){
       ${state.sms ? `<div class="field"><label for="bPhone">Mobile</label><input id="bPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="0412 345 678" value="${escapeHtml(state.phone || user?.phone || '')}"></div>` : ''}` : ''}
     <div class="total"><span class="label">${ready && q.now ? 'Pay now, incl. GST' : 'Total, incl. GST'}</span><strong class="num">${cash(ready ? (q.now || q.due) : 0)}</strong></div>
     <button type="button" class="btn" id="confirmBtn" ${!ready || state.busy ? 'disabled':''}>${btnLabel} <span class="arrow" aria-hidden="true"></span></button>
-    <p class="msg ${state.err ? 'err':''} muted" role="status">${state.err ? escapeHtml(state.err) : note}</p>`;
+    <p class="msg ${state.err ? 'err':''} muted" role="status">${state.err ? escapeHtml(state.err) : note}</p>
+    ${!user ? '<p class="msg muted guest-alt">Booked with us before? <button type="button" class="link" id="signInLink">Sign in</button></p>' : ''}`;
 }
 function renderMine(){
   const el = document.getElementById('mine');
@@ -1505,7 +1509,10 @@ document.addEventListener('click', async e => {
   else if (t.id === 'codesToggle'){ captureFields(); state.codesOpen = true; renderTicket(); document.getElementById('cCode')?.focus(); }
   else if (t.id === 'notesToggle'){ captureFields(); state.notesOpen = true; renderTicket(); document.getElementById('bNotes')?.focus(); }
   else if (t.id === 'waitJoin'){ await joinWait(); }
-  else if (t.id === 'confirmBtn'){ captureFields(); if (!API.user){ state.pendingSubmit = true; openAuth(); } else submit(); }
+  else if (t.id === 'confirmBtn'){ captureFields();
+    if (!API.user && !GUEST_EMAIL.test(state.email || '')){ state.err = 'Enter your email so we can send your confirmation and door code.'; renderTicket(); document.getElementById('bEmail')?.focus(); }
+    else submit(); }
+  else if (t.id === 'signInLink'){ captureFields(); openAuth(); }
   else if (t.id === 'demoPay'){ const b = await Demo.demoPay(state.checkout.manage_token); state.checkout = null; state.done = b; await Promise.all([loadRows(), loadMine()]); renderAll(); }
   else if (t.id === 'demoCancel'){ await API.manage('release', state.checkout.manage_token); state.checkout = null; notice('Checkout cancelled. The slot has been released.', false); await Promise.all([loadRows(), loadMine()]); renderAll(); }
   else if (t.id === 'noticeClose'){ notice(''); }
@@ -1522,7 +1529,7 @@ document.addEventListener('change', e => {
   if (id === 'wFrom') state.waitFrom = +e.target.value; if (id === 'wTo') state.waitTo = +e.target.value; if (id === 'wNeed') state.waitNeed = +e.target.value;
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.target.id === 'cCode' || e.target.id === 'gCode')){ e.preventDefault(); captureFields(); applyCode(e.target.id === 'cCode' ? 'coupon' : 'gift'); } });
-function captureFields(){ const g = id => document.getElementById(id); if (g('bBand')) state.band = g('bBand').value.trim(); if (g('bNotes')) state.notes = g('bNotes').value.trim(); if (g('bPhone')) state.phone = g('bPhone').value.trim(); }
+function captureFields(){ const g = id => document.getElementById(id); if (g('bEmail')) state.email = g('bEmail').value.trim(); if (g('bBand')) state.band = g('bBand').value.trim(); if (g('bNotes')) state.notes = g('bNotes').value.trim(); if (g('bPhone')) state.phone = g('bPhone').value.trim(); }
 
 async function joinWait(){
   const from = state.waitFrom ?? OPEN, to = state.waitTo ?? CLOSE;
@@ -1540,6 +1547,7 @@ async function submit(){
     room_id: state.room, starts_at: bne(y,m,d,state.start).toISOString(), ends_at: bne(y,m,d,state.start + state.dur).toISOString(),
     band_name: state.band || API.user?.band || null, notes: state.notes || null,
     coupon: state.coupon?.valid ? state.coupon.code : null, gift_code: state.gift?.valid ? state.gift.code : null,
+    guest_email: API.user ? null : (state.email || null),
     pay_choice: state.payChoice, sms_opt_in: !!state.sms, phone: state.sms ? state.phone : null
   };
   state.busy = true; state.err = ''; renderTicket();
